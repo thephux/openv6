@@ -75,6 +75,11 @@ func (s *Server) Handler() http.Handler {
 
 	// authenticated
 	a := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
+	for _, route := range []string{"GET /api/vpn-subs", "POST /api/vpn-subs", "GET /api/vpn-subs/{id}", "PUT /api/vpn-subs/{id}", "DELETE /api/vpn-subs/{id}", "GET /api/vpn-subs/{id}/exits", "POST /api/vpn-subs/{id}/exits", "PUT /api/vpn-subs/{id}/exits/{exit}", "DELETE /api/vpn-subs/{id}/exits/{exit}"} {
+		a(route, s.vpn)
+	}
+	a("GET /api/vpn-subs/mullvad-relays", s.mullvadRelays)
+	a("POST /api/vpn-subs/{id}/proxies", s.handleBulkCreate)
 	a("GET /api/dashboard", s.handleDashboard)
 	a("GET /api/nodes", s.handleListNodes)
 	a("POST /api/nodes", s.handleCreateNode)

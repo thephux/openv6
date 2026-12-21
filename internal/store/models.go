@@ -293,6 +293,7 @@ func (s *Store) DeletePool(id int64) error {
 // ---- proxies ----
 
 type Proxy struct {
+	TunnelID     int64  `json:"tunnel_id,omitempty"`
 	ID           int64  `json:"id"`
 	NodeID       int64  `json:"node_id"`
 	PoolID       int64  `json:"pool_id"`
@@ -337,7 +338,7 @@ type Geo struct {
 	Country, Org, Timezone, City, Loc string
 }
 
-const proxyCols = `id,node_id,pool_id,port,protocol,auth_user,auth_pass,subnet,suffix,ipv4_fallback,enabled,note,tag,expires_at,created_at,bytes_up,bytes_down,conns_total,check_at,check_result,check_ok,check_latency,check_country,check_org,fail_streak,label,scope,check_code,max_conns,rate_kbps,relay_node_id,relay_port,owner_id,iface,check_tz,check_city,check_loc`
+const proxyCols = `id,node_id,pool_id,port,protocol,auth_user,auth_pass,subnet,suffix,ipv4_fallback,enabled,note,tag,expires_at,created_at,bytes_up,bytes_down,conns_total,check_at,check_result,check_ok,check_latency,check_country,check_org,fail_streak,label,scope,check_code,max_conns,rate_kbps,relay_node_id,relay_port,owner_id,iface,check_tz,check_city,check_loc,coalesce(tunnel_id,0)`
 
 func scanProxy(r interface{ Scan(...any) error }) (*Proxy, error) {
 	var p Proxy
@@ -345,7 +346,7 @@ func scanProxy(r interface{ Scan(...any) error }) (*Proxy, error) {
 	var subnet int64
 	if err := r.Scan(&p.ID, &p.NodeID, &p.PoolID, &p.Port, &p.Protocol, &p.AuthUser, &p.AuthPass, &subnet, &p.Suffix, &fb, &en,
 		&p.Note, &p.Tag, &p.ExpiresAt, &p.CreatedAt, &p.BytesUp, &p.BytesDown, &p.ConnsTotal, &p.CheckAt, &p.CheckResult,
-		&p.CheckOK, &p.CheckLatency, &p.CheckCountry, &p.CheckOrg, &p.FailStreak, &p.Label, &p.Scope, &p.CheckCode, &p.MaxConns, &p.RateKBps, &p.RelayNodeID, &p.RelayPort, &p.OwnerID, &p.Iface, &p.CheckTZ, &p.CheckCity, &p.CheckLoc); err != nil {
+		&p.CheckOK, &p.CheckLatency, &p.CheckCountry, &p.CheckOrg, &p.FailStreak, &p.Label, &p.Scope, &p.CheckCode, &p.MaxConns, &p.RateKBps, &p.RelayNodeID, &p.RelayPort, &p.OwnerID, &p.Iface, &p.CheckTZ, &p.CheckCity, &p.CheckLoc, &p.TunnelID); err != nil {
 		return nil, err
 	}
 	p.Subnet = uint64(subnet)
@@ -447,9 +448,9 @@ func (s *Store) CreateProxies(ps []*Proxy) error {
 		if p.Scope == "" {
 			p.Scope = "lan"
 		}
-		res, err := tx.Exec(`INSERT INTO proxies(node_id,pool_id,port,protocol,auth_user,auth_pass,subnet,suffix,ipv4_fallback,enabled,note,tag,expires_at,created_at,label,scope,max_conns,rate_kbps,relay_node_id,relay_port,owner_id,iface)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.NodeID, p.PoolID, p.Port, p.Protocol, p.AuthUser, s.enc(p.AuthPass), int64(p.Subnet), p.Suffix,
-			b2i(p.IPv4Fallback), b2i(p.Enabled), p.Note, p.Tag, p.ExpiresAt, p.CreatedAt, p.Label, p.Scope, p.MaxConns, p.RateKBps, p.RelayNodeID, p.RelayPort, p.OwnerID, p.Iface)
+		res, err := tx.Exec(`INSERT INTO proxies(node_id,pool_id,port,protocol,auth_user,auth_pass,subnet,suffix,ipv4_fallback,enabled,note,tag,expires_at,created_at,label,scope,max_conns,rate_kbps,relay_node_id,relay_port,owner_id,iface,tunnel_id)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,0))`, p.NodeID, p.PoolID, p.Port, p.Protocol, p.AuthUser, s.enc(p.AuthPass), int64(p.Subnet), p.Suffix,
+			b2i(p.IPv4Fallback), b2i(p.Enabled), p.Note, p.Tag, p.ExpiresAt, p.CreatedAt, p.Label, p.Scope, p.MaxConns, p.RateKBps, p.RelayNodeID, p.RelayPort, p.OwnerID, p.Iface, p.TunnelID)
 		if err != nil {
 			return err
 		}
@@ -459,12 +460,12 @@ func (s *Store) CreateProxies(ps []*Proxy) error {
 }
 
 func (s *Store) UpdateProxy(p *Proxy) error {
-	_, err := s.DB.Exec(`UPDATE proxies SET pool_id=?,port=?,protocol=?,auth_user=?,auth_pass=?,subnet=?,suffix=?,ipv4_fallback=?,enabled=?,note=?,tag=?,expires_at=?,label=?,scope=?,max_conns=?,rate_kbps=?,relay_node_id=?,relay_port=?,owner_id=?,iface=?,`+
+	_, err := s.DB.Exec(`UPDATE proxies SET pool_id=?,port=?,protocol=?,auth_user=?,auth_pass=?,subnet=?,suffix=?,ipv4_fallback=?,enabled=?,note=?,tag=?,expires_at=?,label=?,scope=?,max_conns=?,rate_kbps=?,relay_node_id=?,relay_port=?,owner_id=?,iface=?,tunnel_id=NULLIF(?,0),`+
 		// moving to another pool usually means another prefix (another ISP or
 		// country): forget where the old IP was until the next check
 		`check_tz=CASE WHEN pool_id=? THEN check_tz ELSE '' END,check_city=CASE WHEN pool_id=? THEN check_city ELSE '' END,check_loc=CASE WHEN pool_id=? THEN check_loc ELSE '' END WHERE id=?`,
 		p.PoolID, p.Port, p.Protocol, p.AuthUser, s.enc(p.AuthPass), int64(p.Subnet), p.Suffix, b2i(p.IPv4Fallback), b2i(p.Enabled), p.Note, p.Tag, p.ExpiresAt, p.Label, p.Scope,
-		p.MaxConns, p.RateKBps, p.RelayNodeID, p.RelayPort, p.OwnerID, p.Iface, p.PoolID, p.PoolID, p.PoolID, p.ID)
+		p.MaxConns, p.RateKBps, p.RelayNodeID, p.RelayPort, p.OwnerID, p.Iface, p.TunnelID, p.PoolID, p.PoolID, p.PoolID, p.ID)
 	return err
 }
 

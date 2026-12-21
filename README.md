@@ -89,3 +89,11 @@ make dist   # Linux builds into dist/
 ```
 
 The landing page lives in [`site/`](site) and is deployed to Cloudflare (see [deploy/cloudflare](deploy/cloudflare)).
+
+### WireGuard exits for HTTP/SOCKS5
+
+Upgrade the panel and agent, wait for the first sync, then open **VPN subscriptions**. Use HTTPS for the panel and remote agent sync. Import a single WireGuard `.conf` (including Proton VPN exports), a ZIP of configs, or an HTTPS URL returning a config or a base64 list of `wg://<base64 of .conf>#name` lines. Imports are snapshots, not automatic renewals. Mullvad account import registers a device for the selected relays; revoke it separately in Mullvad when finished.
+
+Choose **Create proxies** on the subscription for one listener per enabled exit, or select an exit in the normal proxy form. Each used exit runs in its own userspace network stack. The first connection triggers a handshake. Include `DNS` in the configuration for hostname lookups. Direct fallback is off by default; enabling it explicitly can expose both the node IP and DNS queries. Disabling or removing a required tunnel does not switch the proxy to direct mode.
+
+The panel handles plaintext at import, then seals credentials and configurations to the target agent and encrypts them at rest with `master.key`. Preserve the agent data directory (`vpn.key`) separately from panel backups. Losing that key requires re-importing configurations. For a standalone localhost listener without the panel, use `openv6 vpn -config FILE -port 1080` with a single config or a file containing one HTTPS subscription URL.

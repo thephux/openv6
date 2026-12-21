@@ -61,6 +61,17 @@ func Diagnose(ctx context.Context, cfg *Config, sys *net.Resolver, doh *DoH, hos
 		r.Verdict = "blocked_rule"
 		return r
 	}
+	if cfg.Dial != nil {
+		conn, _, err := (&listener{}).dialVia(ctx, cfg, h, 443)
+		if err != nil {
+			r.Verdict, r.Detail = Classify(err), err.Error()
+		} else {
+			conn.Close()
+			r.Verdict, r.Connect = "ok", "ok"
+		}
+		r.Ms = int(time.Since(start).Milliseconds())
+		return r
+	}
 	if cfg.Resolver != nil {
 		sys = cfg.Resolver
 	}

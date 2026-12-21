@@ -121,6 +121,11 @@ var migrations = []string{
 	`ALTER TABLE proxies ADD COLUMN check_tz TEXT NOT NULL DEFAULT '';
 	 ALTER TABLE proxies ADD COLUMN check_city TEXT NOT NULL DEFAULT '';
 	 ALTER TABLE proxies ADD COLUMN check_loc TEXT NOT NULL DEFAULT '';`,
+	// 9: WireGuard exits. Never detach a proxy implicitly on deletion.
+	`CREATE TABLE vpn_subs(id INTEGER PRIMARY KEY AUTOINCREMENT,node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,name TEXT NOT NULL,type TEXT NOT NULL,credentials_encrypted TEXT NOT NULL,created_at INTEGER NOT NULL,fallback INTEGER NOT NULL DEFAULT 0,max_conns INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE vpn_exits(id INTEGER PRIMARY KEY AUTOINCREMENT,sub_id INTEGER NOT NULL REFERENCES vpn_subs(id) ON DELETE CASCADE,name TEXT NOT NULL,endpoint TEXT NOT NULL,country TEXT NOT NULL DEFAULT '',config_encrypted TEXT NOT NULL,last_handshake INTEGER DEFAULT 0,rx INTEGER DEFAULT 0,tx INTEGER DEFAULT 0,latency_ms INTEGER DEFAULT 0,enabled INTEGER NOT NULL DEFAULT 1);
+ ALTER TABLE proxies ADD COLUMN tunnel_id INTEGER REFERENCES vpn_exits(id);
+ CREATE INDEX vpn_proxy ON proxies(tunnel_id);`,
 }
 
 // migrate brings the schema up to date. Each statement runs on its own and
