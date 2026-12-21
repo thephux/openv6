@@ -23,6 +23,10 @@ import (
 
 // Config of one proxy listener. Replaced atomically on update.
 type Config struct {
+	// Dial takes vetted numeric destinations only. When set, names require
+	// a tunnel lookup and neither DNS nor TCP can fall back to the host.
+	Dial         func(context.Context, string, string) (net.Conn, error)
+	Lookup       func(context.Context, string) ([]netip.Addr, error)
 	ID           int64
 	Port         int
 	Protocol     string // both | http | socks5
@@ -179,7 +183,7 @@ func (m *Manager) Apply(cfgs []Config) map[int64]error {
 			old := l.cfg.Load()
 			l.setLimits(&c)
 			l.cfg.Store(&c)
-			if old.OutIP != c.OutIP || old.User != c.User || old.Pass != c.Pass {
+			if (old.Dial == nil) != (c.Dial == nil) || old.OutIP != c.OutIP || old.User != c.User || old.Pass != c.Pass {
 				l.dropConns() // force clients onto the new identity
 			}
 			continue
@@ -291,6 +295,8 @@ func (b *bufConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 
 // ---- outbound dialing ----
 
+var ErrTunnelDown = errors.New("tunnel_down")
+
 var ErrNoIPv6 = errors.New("target has no IPv6 address")
 
 // ErrBlocked: proxies must not be a way into this machine, the LAN or a
@@ -346,9 +352,18 @@ func (c *Config) targetAllowed(a netip.Addr) bool {
 	if a.Zone() != "" {
 		return false
 	}
-	if allowPrivateTargets || !publicAddr(c.OutIP) {
+	if c.Dial == nil && (allowPrivateTargets || !publicAddr(c.OutIP)) {
 		return true
 	}
+	return c.publicTarget(a)
+}
+
+// PublicTarget checks a VPN peer against the same restrictions as proxy targets.
+func PublicTarget(a netip.Addr) bool {
+	return a.Zone() == "" && (&Config{}).publicTarget(a.Unmap())
+}
+
+func (c *Config) publicTarget(a netip.Addr) bool {
 	if v4, ok := c.embeddedV4(a); ok {
 		return publicAddr(v4)
 	}
@@ -403,6 +418,14 @@ func (l *listener) dialVia(ctx context.Context, cfg *Config, host string, port i
 	var addrs []netip.Addr
 	if a, err := netip.ParseAddr(host); err == nil {
 		addrs = []netip.Addr{a.Unmap()}
+	} else if cfg.Dial != nil {
+		if cfg.Lookup == nil {
+			return nil, "tunnel", ErrTunnelDown
+		}
+		addrs, err = cfg.Lookup(ctx, host)
+		if err != nil {
+			return nil, "tunnel", ErrTunnelDown
+		}
 	} else {
 		var err error
 		if addrs, err = l.m.resolve(ctx, cfg, host); err != nil {
@@ -417,6 +440,21 @@ func (l *listener) dialVia(ctx context.Context, cfg *Config, host string, port i
 	addrs, dropped := cfg.filterTargets(addrs)
 	if len(addrs) == 0 && dropped {
 		return nil, "", ErrBlocked
+	}
+	if cfg.Dial != nil {
+		deadline, _ := ctx.Deadline()
+		for i, a := range addrs {
+			attempt, cancel := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(addrs)-i))
+			conn, err := cfg.Dial(attempt, "tcp", netip.AddrPortFrom(a.Unmap(), uint16(port)).String())
+			cancel()
+			if err == nil {
+				return conn, "tunnel", nil
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+		return nil, "tunnel", ErrTunnelDown
 	}
 	// Primary family = family of the configured outbound IP (normally IPv6).
 	// An IPv4 outbound IP is supported too (multi-IPv4 servers, tests).

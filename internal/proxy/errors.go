@@ -18,6 +18,8 @@ func Classify(err error) string {
 	}
 	var dnsErr *net.DNSError
 	switch {
+	case errors.Is(err, ErrTunnelDown):
+		return "tunnel_down"
 	case errors.Is(err, ErrBlockedByRule):
 		return "blocked_rule"
 	case errors.Is(err, ErrNoIPv6):

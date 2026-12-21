@@ -28,9 +28,11 @@ import (
 	"openv6/internal/netcfg"
 	"openv6/internal/panel"
 	"openv6/internal/proto"
+	"openv6/internal/proxy"
 	"openv6/internal/service"
 	"openv6/internal/store"
 	"openv6/internal/tray"
+	"openv6/internal/tunnel"
 )
 
 //go:embed web
@@ -44,6 +46,10 @@ Usage:
 
   openv6 agent   -panel URL -token TOKEN [-data DIR]
       Run a node managed by a remote dashboard.
+
+  openv6 vpn -config FILE [-port 1080]
+      Local HTTP/SOCKS5 over one WireGuard connection (127.0.0.1 only).
+      Hostnames require a DNS server in the WireGuard configuration.
 
   openv6 install server|agent [same flags as above]
       Install as a service that starts at boot (run as root / Administrator),
@@ -78,6 +84,8 @@ func main() {
 	}
 	var err error
 	switch os.Args[1] {
+	case "vpn":
+		err = runVPN(signalContext(), os.Args[2:])
 	case "server":
 		err = runServer(signalContext(), os.Args[2:])
 	case "agent":
@@ -127,6 +135,41 @@ func main() {
 		}
 		os.Exit(1)
 	}
+}
+
+func runVPN(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("vpn", flag.ContinueOnError)
+	path := fs.String("config", "", "file containing a WireGuard config, a wg:// entry or an HTTPS subscription URL")
+	port := fs.Int("port", 1080, "local HTTP/SOCKS5 port")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *path == "" || *port < 1 || *port > 65535 || fs.NArg() != 0 {
+		return fmt.Errorf("usage: openv6 vpn -config FILE [-port 1080]")
+	}
+	source, err := os.Open(*path)
+	if err != nil {
+		return err
+	}
+	config, err := tunnel.Load(ctx, source, proxy.PublicTarget)
+	source.Close()
+	if err != nil {
+		return err
+	}
+	client, err := tunnel.Open(ctx, config, proxy.PublicTarget)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	manager := proxy.NewManager()
+	defer manager.Close()
+	local := proxy.Config{ID: 1, Port: *port, Protocol: "both", Scope: "local", Dial: client.DialContext, Lookup: client.Lookup}
+	if err := manager.Apply([]proxy.Config{local})[local.ID]; err != nil {
+		return err
+	}
+	log.Printf("Local HTTP/SOCKS5 listening on 127.0.0.1:%d via WireGuard", *port)
+	<-ctx.Done()
+	return nil
 }
 
 func signalContext() context.Context {
