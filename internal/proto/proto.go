@@ -5,23 +5,40 @@ package proto
 
 const Version = "0.7.2"
 
+type TunnelSpec struct {
+	Fallback bool   `json:"fallback,omitempty"`
+	ID       int64  `json:"id"`
+	Type     string `json:"type"`
+	WGConfig string `json:"wg_config"` // sealed to the node
+	SubID    int64  `json:"sub_id"`
+	MaxConns int    `json:"max_conns,omitempty"`
+}
+type TunnelStats struct {
+	Handshake int64 `json:"handshake"`
+	Rx        int64 `json:"rx"`
+	Tx        int64 `json:"tx"`
+	LatencyMs int64 `json:"latency_ms"`
+}
+
 // SyncRequest is sent by an agent every few seconds.
 type SyncRequest struct {
-	AgentVersion string               `json:"agent_version"`
-	Hostname     string               `json:"hostname"`
-	OS           string               `json:"os"`
-	Net          NetState             `json:"net"`
-	Stats        map[int64]ProxyStats `json:"stats"`   // deltas since last successful sync
-	Applied      map[int64]Applied    `json:"applied"` // current status per proxy
-	Results      []CommandResult      `json:"results"`
-	Errors       []string             `json:"errors"`
-	Checks       []SystemCheck        `json:"checks"` // preflight / health of the machine
-	StartedAt    int64                `json:"started_at"`
-	RelayFP      string               `json:"relay_fp,omitempty"` // relay server certificate fingerprint
-	Relays       []RelayState         `json:"relays,omitempty"`
-	UPnP         *UPnPState           `json:"upnp,omitempty"`
-	Logs         []string             `json:"logs"` // new log lines since the last successful sync
-	Arch         string               `json:"arch"`
+	VPNKey       []byte                `json:"vpn_key,omitempty"`
+	TunnelStats  map[int64]TunnelStats `json:"tunnel_stats,omitempty"`
+	AgentVersion string                `json:"agent_version"`
+	Hostname     string                `json:"hostname"`
+	OS           string                `json:"os"`
+	Net          NetState              `json:"net"`
+	Stats        map[int64]ProxyStats  `json:"stats"`   // deltas since last successful sync
+	Applied      map[int64]Applied     `json:"applied"` // current status per proxy
+	Results      []CommandResult       `json:"results"`
+	Errors       []string              `json:"errors"`
+	Checks       []SystemCheck         `json:"checks"` // preflight / health of the machine
+	StartedAt    int64                 `json:"started_at"`
+	RelayFP      string                `json:"relay_fp,omitempty"` // relay server certificate fingerprint
+	Relays       []RelayState          `json:"relays,omitempty"`
+	UPnP         *UPnPState            `json:"upnp,omitempty"`
+	Logs         []string              `json:"logs"` // new log lines since the last successful sync
+	Arch         string                `json:"arch"`
 }
 
 // SystemCheck is one line of the node's self-diagnosis shown in the panel.
@@ -97,18 +114,19 @@ type CommandResult struct {
 
 // SyncResponse carries the desired state for the node.
 type SyncResponse struct {
-	NodeID     int64       `json:"node_id"`
-	NodeName   string      `json:"node_name"`
-	Iface      string      `json:"iface"` // empty = use default iface
-	AllowCIDRs []string    `json:"allow_cidrs"`
-	Pools      []PoolSpec  `json:"pools"`
-	Proxies    []ProxySpec `json:"proxies"`
-	Commands   []Command   `json:"commands"`
-	Interval   int         `json:"interval"` // seconds until next sync
-	Firewall   bool        `json:"firewall"` // manage ufw rules for proxy ports
-	Bypass     bool        `json:"bypass"`   // keep proxy traffic on the physical NIC when a VPN is active
-	DNS        []string    `json:"dns"`      // resolvers used by proxies; empty = system resolver
-	UPnP       bool        `json:"upnp"`     // map Internet-scoped proxy ports on the router
+	Tunnels    []TunnelSpec `json:"tunnels,omitempty"`
+	NodeID     int64        `json:"node_id"`
+	NodeName   string       `json:"node_name"`
+	Iface      string       `json:"iface"` // empty = use default iface
+	AllowCIDRs []string     `json:"allow_cidrs"`
+	Pools      []PoolSpec   `json:"pools"`
+	Proxies    []ProxySpec  `json:"proxies"`
+	Commands   []Command    `json:"commands"`
+	Interval   int          `json:"interval"` // seconds until next sync
+	Firewall   bool         `json:"firewall"` // manage ufw rules for proxy ports
+	Bypass     bool         `json:"bypass"`   // keep proxy traffic on the physical NIC when a VPN is active
+	DNS        []string     `json:"dns"`      // resolvers used by proxies; empty = system resolver
+	UPnP       bool         `json:"upnp"`     // map Internet-scoped proxy ports on the router
 	// Block is the dashboard's blocked-sites list (domains, IPs, CIDRs).
 	Block []string `json:"block,omitempty"`
 	// SecureDNS: when a site's normal DNS answer has no IPv6 address, ask
@@ -139,6 +157,7 @@ type PoolSpec struct {
 }
 
 type ProxySpec struct {
+	TunnelID     int64  `json:"tunnel_id,omitempty"`
 	ID           int64  `json:"id"`
 	Port         int    `json:"port"`
 	Protocol     string `json:"protocol"`

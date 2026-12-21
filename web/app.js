@@ -220,11 +220,11 @@ function renderLogin(setup, needCode) {
 }
 
 // ---------- shell ----------
-const PAGES = ['dashboard', 'proxies', 'nodes', 'events', 'settings'];
+const PAGES = ['dashboard', 'proxies', 'vpn', 'nodes', 'events', 'settings'];
 // customer accounts (reseller mode) only see their own proxies
 function isCustomerUser() { return !!(state.user && state.user.role === 'customer'); }
 function pages() { return isCustomerUser() ? ['proxies'] : PAGES; }
-const PAGE_ICON = { dashboard: 'dashboard', proxies: 'proxies', nodes: 'nodes', events: 'events', settings: 'settings' };
+const PAGE_ICON = { dashboard: 'dashboard', proxies: 'proxies', vpn: 'globe', nodes: 'nodes', events: 'events', settings: 'settings' };
 
 function renderShell() {
   const page = (location.hash.slice(1) || pages()[0]);
@@ -332,7 +332,7 @@ function renderPage() {
   stopTimer();
   $('#page')._h = null;
   $('#page').innerHTML = skeleton();
-  const fn = { dashboard: pageDashboard, proxies: pageProxies, nodes: pageNodes, events: pageEvents, settings: pageSettings }[state.page];
+  const fn = { dashboard: pageDashboard, proxies: pageProxies, vpn: pageVPN, nodes: pageNodes, events: pageEvents, settings: pageSettings }[state.page];
   fn().catch((e) => { $('#page').innerHTML = `<div class="alert err">${icon('alert')}<div>${esc(e.message)}</div></div>`; });
 }
 
@@ -524,8 +524,8 @@ async function loadProxies() {
     state.nodes = []; state.users = [];
     state.proxies = await api('GET', '/api/proxies');
   } else {
-    const [nodes, proxies, users, st] = await Promise.all([api('GET', '/api/nodes'), api('GET', '/api/proxies'), api('GET', '/api/users').catch(() => []), api('GET', '/api/settings').catch(() => ({}))]);
-    state.nodes = nodes; state.proxies = proxies; state.users = users; state.v4mode = st.ipv4_mode || 'off';
+    const [subs, nodes, proxies, users, st] = await Promise.all([api('GET', '/api/vpn-subs'), api('GET', '/api/nodes'), api('GET', '/api/proxies'), api('GET', '/api/users').catch(() => []), api('GET', '/api/settings').catch(() => ({}))]);
+    state.subs = subs; state.nodes = nodes; state.proxies = proxies; state.users = users; state.v4mode = st.ipv4_mode || 'off';
   }
   const proxies = state.proxies;
   const ids = new Set(proxies.map((p) => p.id));
@@ -671,7 +671,7 @@ function drawProxyRows() {
       <th class="hide-sm">${t('health')}</th><th class="hide-sm hide-md">${t('traffic')}</th><th></th></tr></thead>
     <tbody>${list.map((p) => `<tr class="clickable ${state.selected.has(p.id) ? 'selected' : ''}" data-id="${p.id}">
       <td class="ck"><input type="checkbox" class="sel" ${state.selected.has(p.id) ? 'checked' : ''}></td>
-      <td class="nm"><div class="name">${esc(p.label || ':' + p.port)}</div><div class="sub">${p.label ? ':' + p.port + ' · ' : ''}${esc(p.node_name)}${p.tag ? ` · <span class="badge neutral">${esc(p.tag)}</span>` : ''}${p.ipv4_fallback && state.v4mode === 'direct' ? ` · <span class="badge warn" title="${esc(t('v4_row_leak_tip'))}">⚠ ${t('v4_row_leak')}</span>` : ''}${p.iface ? ` · <span class="badge neutral">${icon(ifaceKind(p.iface) === 'wifi' ? 'wifi' : 'ethernet', 'sm')} ${esc(ifaceLabel(p.iface))}</span>` : ''}${p.owner_id && !isCustomerUser() ? ` · <span class="badge neutral">${icon('key', 'sm')} ${esc(ownerName(p.owner_id))}</span>` : ''}${p.relay_name ? ` · <span class="badge ${p.relay_up ? 'accent' : 'warn'}" title="${esc(t('relay_via', { n: p.relay_name }))}">${icon('globe', 'sm')} ${esc(p.relay_host)}:${p.relay_port}</span>` : ''}</div></td>
+      <td class="nm"><div class="name">${esc(p.label || ':' + p.port)}</div>${p.tunnel_id ? `<div class="sub">VPN · ${vpnHealth(p.exit, p.check_country)}</div>` : ''}<div class="sub">${p.label ? ':' + p.port + ' · ' : ''}${esc(p.node_name)}${p.tag ? ` · <span class="badge neutral">${esc(p.tag)}</span>` : ''}${p.ipv4_fallback && state.v4mode === 'direct' ? ` · <span class="badge warn" title="${esc(t('v4_row_leak_tip'))}">⚠ ${t('v4_row_leak')}</span>` : ''}${p.iface ? ` · <span class="badge neutral">${icon(ifaceKind(p.iface) === 'wifi' ? 'wifi' : 'ethernet', 'sm')} ${esc(ifaceLabel(p.iface))}</span>` : ''}${p.owner_id && !isCustomerUser() ? ` · <span class="badge neutral">${icon('key', 'sm')} ${esc(ownerName(p.owner_id))}</span>` : ''}${p.relay_name ? ` · <span class="badge ${p.relay_up ? 'accent' : 'warn'}" title="${esc(t('relay_via', { n: p.relay_name }))}">${icon('globe', 'sm')} ${esc(p.relay_host)}:${p.relay_port}</span>` : ''}</div></td>
       <td class="cn"><span class="copyable mono" data-copy="${esc(proxyLine(p))}" title="${t('click_copy_line')}">${esc(hostPort(p))}${icon('copy', 'sm')}</span>
         <div class="sub">${p.auth_user ? `${icon('key', 'sm')} ${esc(p.auth_user)}` : t('no_auth')} · ${esc(t('scope_short_' + p.scope))}</div></td>
       <td class="hide-sm hide-lg mono small"><span class="copyable" data-copy="${esc(p.ip)}">${esc(p.ip || '—')}${p.ip ? icon('copy', 'sm') : ''}</span></td>
@@ -1001,6 +1001,7 @@ async function openProxyDrawer(id, tab = 'info') {
       </div>
       <div data-pane="edit" hidden><form id="ef" class="stack">
         <div class="form-grid">
+          <label class="field">${t('vpn_exit')}<select name="tunnel_id">${vpnOptions(p.node_id,p.tunnel_id)}</select></label>
           <label class="field">${t('label')}<input name="label" value="${esc(p.label)}" placeholder="${t('label_ph')}"></label>
           <label class="field">${t('port')}<input name="port" type="number" min="1024" max="65535" value="${p.port}"></label>
           <label class="field">${t('username')}<input name="auth_user" value="${esc(p.auth_user)}"></label>
@@ -1091,7 +1092,7 @@ async function openProxyDrawer(id, tab = 'info') {
     form.onsubmit = async (e) => {
       e.preventDefault();
       const body = {
-        label: form.label.value, port: Number(form.port.value), protocol: form.protocol.value, auth_user: form.auth_user.value, auth_pass: form.auth_pass.value,
+        tunnel_id: Number(form.tunnel_id.value), label: form.label.value, port: Number(form.port.value), protocol: form.protocol.value, auth_user: form.auth_user.value, auth_pass: form.auth_pass.value,
         tag: form.tag.value, note: form.note.value, enabled: form.enabled.checked, ipv4_fallback: form.ipv4_fallback.checked, scope: form.scope.value,
         max_conns: Number(form.max_conns.value) || 0, rate_kbps: Number(form.rate_kbps.value) || 0,
         relay_node_id: Number(form.relay_node_id.value) || 0, relay_port: Number(form.relay_port.value) || 0, iface: form.iface.value,
@@ -1128,13 +1129,14 @@ function poolInfo(pool) {
   return `${pool.cidr} · ${n.toLocaleString()} × /64 · ${pool.mode}`;
 }
 
-function openCreate() {
+function openCreate(sub = null) {
   if (!state.nodes.length) { toast(t('no_nodes'), true); return; }
   modal(`<h2>${t('create_proxies')}</h2>
     <form id="cf"><div class="form-grid">
       <label class="field">${t('node')}<select name="node_id">${state.nodes.map((n) => `<option value="${n.id}">${esc(n.name)}${n.online ? '' : ' (' + t('st_offline') + ')'}</option>`).join('')}</select></label>
 
       <label class="field">${t('pool')}<select name="pool_id"></select></label>
+      <label class="field">${t('vpn_exit')}<select name="tunnel_id"></select></label>
       <div class="field" style="grid-column:1/-1">${t('net_source')}<div data-srcbox></div></div>
       <label class="field">${t('count')}<input name="count" type="number" min="1" max="5000" value="${isPro() ? 10 : Math.max(1, 3 - ((state.summary && state.summary.proxies) || 0))}" required></label>
       <label class="field">${t('start_port')}<input name="start_port" type="number" min="1024" max="65535" value="10001"></label>
@@ -1166,6 +1168,15 @@ function openCreate() {
     const fillPools = () => {
       const node = state.nodes.find((n) => String(n.id) === form.node_id.value);
       drawProxySource();
+      form.tunnel_id.innerHTML = sub ? `<option>${esc(sub.name)} · ${t('vpn_all')}</option>` : vpnOptions(node.id);
+      form.tunnel_id.disabled = !!sub;
+      form.tunnel_id.onchange = () => {
+        const vpn = !!sub || !!Number(form.tunnel_id.value);
+        form.count.disabled = form.ipv4_fallback.disabled = vpn;
+        if (vpn) { form.count.value = sub ? sub.exits.filter(x => x.enabled).length : 1; form.ipv4_fallback.checked = false; }
+        for (const el of [$('[data-srcbox]', m).parentElement, $('#poolHint', m), $('#spreadWrap', m), form.pool_id.parentElement]) el.hidden = vpn;
+      };
+      form.tunnel_id.onchange();
       form.pool_id.innerHTML = (node.pools || []).map((p) => `<option value="${p.id}">${esc(p.name)} — ${esc(p.cidr || t('pool_waiting'))}</option>`).join('');
       onPool();
     };
@@ -1195,6 +1206,7 @@ function openCreate() {
         (form.scope.value === 'any' && form.auth.value === 'none' ? `<div style="color:var(--err)">${esc(t('scope_any_needs_auth'))}</div>` : '');
     };
     if (state.filter.node) form.node_id.value = state.filter.node;
+    if (sub) { form.node_id.value = sub.node_id; form.node_id.disabled = true; }
     form.node_id.onchange = fillPools; form.pool_id.onchange = onPool; form.auth.onchange = onAuth; form.scope.onchange = onAuth;
     fillPools(); onAuth();
     $('#cancel', m).onclick = closeModal;
@@ -1209,8 +1221,10 @@ function openCreate() {
         relay_node_id: form.relay_node_id ? Number(form.relay_node_id.value) || 0 : 0, iface: chosenIface,
       };
       try {
-        const r = await api('POST', '/api/proxies/bulk', body);
+        if (!sub && Number(form.tunnel_id.value)) body.exit_ids = [Number(form.tunnel_id.value)];
+        const r = await api('POST', sub ? `/api/vpn-subs/${sub.id}/proxies` : '/api/proxies/bulk', body);
         closeModal(); toast(t('created_n', { n: r.created }));
+        if (sub) { state.filter.node = ''; location.hash = 'proxies'; return; }
         await loadProxies(); drawProxyRows();
       } catch (err) { $('#cfErr', m).innerHTML = `<div class="alert err">${esc(err.message)}</div>`; }
     };
@@ -2104,5 +2118,127 @@ function openSourceModal(n) {
     <div class="actions"><button id="cl">${t('close')}</button></div>`, (m) => {
     bindSourcePicker($('[data-srcbox]', m), n, () => { closeModal(); renderPage(); });
     $('#cl', m).onclick = closeModal;
+  });
+}
+
+// ---------- VPN subscriptions ----------
+function vpnOptions(node, selected = 0) {
+  const options = [`<option value="0">${t('vpn_direct')}</option>`];
+  let found = false;
+  for (const sub of state.subs || []) {
+    if (sub.node_id !== node) continue;
+    for (const x of sub.exits) {
+      if (!x.enabled && x.id !== selected) continue;
+      found ||= x.id === selected;
+      options.push(`<option value="${x.id}" ${x.id === selected ? 'selected' : ''}>${esc(sub.name)} · ${esc(x.name)} ${sub.fallback ? ' · ' + t('vpn_fallback') : ''}</option>`);
+    }
+  }
+  if (selected && !found) options.push(`<option value="${selected}" selected>${t('err_tunnel_down')}</option>`);
+  return options.join('');
+}
+
+function vpnHealth(x, country) {
+  if (!x || !x.enabled) return t('st_disabled');
+  const cc = x.country || country;
+  const recent = Date.now() / 1000 - x.last_handshake < 180;
+  return `${flag(cc)} ${esc(cc)} <span class="dot ${recent ? 'ok' : 'pending'}"></span> ${x.last_handshake ? ago(x.last_handshake) : t('vpn_wait')}`;
+}
+
+async function pageVPN() {
+  const [nodes, subs] = await Promise.all([api('GET', '/api/nodes'), api('GET', '/api/vpn-subs')]);
+  if (state.page !== 'vpn') return;
+  state.nodes = nodes; state.subs = subs;
+  $('#page').innerHTML = `<div class="page-head"><div><h1>${t('nav_vpn')}</h1><p>${t('vpn_hint')}</p></div>
+    <div class="spacer"></div><button class="primary" id="addVPN">${icon('plus','sm')} ${t('vpn_add')}</button></div>
+    <div class="stack">${subs.map(s => `<section class="card" data-sub="${s.id}">
+      <div class="row"><h2>${esc(s.name)}</h2><span class="badge neutral">${esc(nodes.find(n => n.id === s.node_id)?.name)} · ${esc(s.type)}</span>
+      <div class="spacer"></div><button data-action="append">+ WireGuard</button><button data-action="edit">${t('edit')}</button><button data-action="delete">${t('act_delete')}</button>
+      <button class="primary" data-action="bulk" ${s.exits.some(x => x.enabled) ? '' : 'disabled'}>${t('create_proxies')}</button></div>
+      <p class="hint">${t('vpn_all')} · ${t('max_conns')}: ${s.max_conns || t('unlimited')}</p>
+      ${s.fallback ? alertBox('warn', t('vpn_fallback')) : ''}
+      <div class="table-wrap"><table><thead><tr><th>${t('vpn_exit')}</th><th>${t('vpn_handshake')}</th><th>${t('traffic')}</th><th></th></tr></thead><tbody>
+      ${s.exits.map(x => `<tr data-exit="${x.id}"><td>${esc(x.name)}<div class="sub">${esc(x.endpoint)}</div></td>
+        <td>${vpnHealth(x)}<div class="sub">${x.latency_ms ? x.latency_ms + ' ms' : '—'}</div></td><td>↓ ${fmtBytes(x.rx)} · ↑ ${fmtBytes(x.tx)}</td>
+        <td><div class="row"><button data-action="toggle">${t(x.enabled ? 'act_disable' : 'act_enable')}</button><button data-action="delete">${t('act_delete')}</button></div></td></tr>`).join('')}
+      </tbody></table></div></section>`).join('') || `<div class="card empty">${icon('globe')}<h2>${t('vpn_add')}</h2><p>${t('vpn_file')} · wg:// · HTTPS · Mullvad · Proton VPN</p></div>`}</div>`;
+  $('#addVPN').onclick = () => nodes.length ? vpnForm() : toast(t('no_nodes'), true);
+  for (const btn of $$('[data-sub] button')) btn.onclick = async () => {
+    const s = subs.find(v => v.id === Number(btn.closest('[data-sub]').dataset.sub));
+    const x = s.exits.find(v => v.id === Number(btn.closest('[data-exit]')?.dataset.exit));
+    const path = `/api/vpn-subs/${s.id}` + (x ? `/exits/${x.id}` : '');
+    try {
+      switch (btn.dataset.action) {
+        case 'append': return vpnForm(null, s);
+        case 'edit': return vpnForm(s);
+        case 'bulk': return openCreate(s);
+        case 'toggle': await api('PUT', path, { enabled: !x.enabled }); break;
+        case 'delete':
+          if (!await confirmBox(t('vpn_remove', { name: (x || s).name }), { danger: true })) return;
+          await api('DELETE', path); break;
+      }
+      await pageVPN();
+    } catch (err) { toast(t(err.message), true); }
+  };
+  every(10000, () => pageVPN().catch(() => {}));
+}
+
+function vpnForm(s, parent) {
+  modal(`<h2>${t(s ? 'edit' : 'vpn_add')}</h2><form class="stack" autocomplete="off">
+    <label class="field">${t('name')}<input name="titleText" required maxlength="128" value="${esc(s?.name)}"></label>
+    ${s ? '' : `<div class="form-grid"><label class="field">${t('node')}<select name="node_id">${state.nodes.map(n => `<option value="${n.id}">${esc(n.name)}</option>`).join('')}</select></label>
+      <label class="field">${t('vpn_source')}<select name="kind"><option value="wg_config">WireGuard</option><option value="protonvpn">Proton VPN · WireGuard</option><option value="sub_link">HTTPS</option><option value="mullvad">Mullvad</option></select></label></div>
+      <div data-kind="wg_config protonvpn" class="stack"><label class="field">${t('vpn_file')}<input type="file" name="file" accept=".conf,.zip"></label>
+      <label class="field">${t('vpn_source')}<textarea name="ini" rows="4" spellcheck="false"></textarea></label></div>
+      <label class="field" data-kind="sub_link">${t('vpn_link')}<input name="url" type="password" placeholder="https://"></label>
+      <div data-kind="mullvad" class="stack"><label class="field">${t('vpn_account')}<input type="password" name="account"></label>
+      <label class="field">${t('vpn_servers')}<select multiple size="6" name="servers"></select></label>${alertBox('warn',t('vpn_mullvad'))}</div>
+      <label class="field" data-kind="wg_config protonvpn sub_link">${t('vpn_country')}<input name="country" maxlength="2" pattern="[a-zA-Z]{2}"></label>`}
+    <label class="field">${t('vpn_limit')}<input type="number" min="0" max="100000" name="limit" value="${s?.max_conns || 0}"></label>
+    <label class="check"><input type="checkbox" name="fallback" ${s?.fallback ? 'checked' : ''}>${t('vpn_fallback')}</label>
+    <div class="actions"><button type="button">${t('cancel')}</button><button class="primary" type="submit">${t('save')}</button></div></form>`, m => {
+    const f = $('form', m);
+    $('button[type=button]', f).onclick = closeModal;
+    if (parent) {
+      $('h2', m).textContent = parent.name + ' · ' + t('vpn_exit');
+      f.node_id.value = parent.node_id;
+      f.titleText.value = parent.name;
+      f.node_id.closest('.form-grid').hidden = true;
+      for (const input of [f.titleText, f.limit, f.fallback]) input.closest('label').hidden = true;
+    }
+    if (!s) {
+      f.kind.onchange = async () => {
+        for (const el of $$('[data-kind]', f)) el.hidden = !el.dataset.kind.split(' ').includes(f.kind.value);
+        f.country.disabled = f.kind.value === 'mullvad';
+        if (f.kind.value !== 'mullvad' || f.servers.length) return;
+        try {
+          const names = await api('GET', '/api/vpn-subs/mullvad-relays');
+          f.servers.replaceChildren(...names.sort().map(name => new Option(name, name)));
+        } catch (err) { toast(t(err.message), true); }
+      };
+      f.kind.onchange();
+    }
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const btn = $('button[type=submit]', f); btn.disabled = true;
+      try {
+        const body = { name: f.titleText.value, max_conns: Number(f.limit.value), fallback: f.fallback.checked };
+        if (!s) {
+          Object.assign(body, { type: f.kind.value, node_id: Number(f.node_id.value), country: f.country.value });
+          if (body.type === 'mullvad') { body.source = f.account.value; body.servers = Array.from(f.servers.selectedOptions, o => o.value).join(','); }
+          else if (body.type === 'sub_link') body.source = f.url.value.trim();
+          else {
+            const file = f.file.files[0];
+            if (file?.size > 512 * 1024) throw new Error('vpn_invalid');
+            if (file && /\.zip$/i.test(file.name)) {
+              const bytes = new Uint8Array(await file.arrayBuffer());
+              body.archive = btoa(Array.from(bytes, b => String.fromCharCode(b)).join(''));
+            } else body.source = file ? await file.text() : f.ini.value;
+          }
+        }
+        const path = parent ? `/api/vpn-subs/${parent.id}/exits` : '/api/vpn-subs' + (s ? '/' + s.id : '');
+        await api(s ? 'PUT' : 'POST', path, body);
+        closeModal(); await pageVPN();
+      } catch (err) { toast(t(err.message), true); btn.disabled = false; }
+    };
   });
 }

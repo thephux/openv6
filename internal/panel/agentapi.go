@@ -205,6 +205,10 @@ func (s *Server) processSync(node *store.Node, req *proto.SyncRequest) (*proto.S
 		}
 	}
 
+	node.StateJSON = string(b)
+	if err := s.Store.SaveTunnelStats(node.ID, req.TunnelStats); err != nil {
+		return nil, err
+	}
 	resp, err := s.desiredState(node)
 	if err != nil {
 		return nil, err
@@ -299,6 +303,8 @@ func (s *Server) desiredState(node *store.Node) (*proto.SyncResponse, error) {
 		_, freeIDs = s.freeAllowed()
 		resp.UPnP = false
 	}
+	vpnCapable := len(nodeReq(node).VPNKey) == 32
+	sent := map[int64]bool{}
 	for _, p := range proxies {
 		if node.Paused || !p.Enabled || (p.ExpiresAt > 0 && p.ExpiresAt < now) {
 			continue
@@ -311,6 +317,21 @@ func (s *Server) desiredState(node *store.Node) (*proto.SyncResponse, error) {
 		}
 		spec := proto.ProxySpec{ID: p.ID, Port: p.Port, Protocol: p.Protocol, User: p.AuthUser, Pass: p.AuthPass,
 			PoolID: p.PoolID, IPv4Fallback: p.IPv4Fallback, Scope: p.Scope, MaxConns: p.MaxConns, RateKBps: p.RateKBps}
+		if p.TunnelID != 0 {
+			if !vpnCapable {
+				continue
+			}
+			spec.TunnelID = p.TunnelID
+			spec.IPv4Fallback = false
+			if !sent[p.TunnelID] {
+				if t, err := s.Store.Tunnel(node.ID, p.TunnelID); err == nil {
+					resp.Tunnels = append(resp.Tunnels, t)
+					sent[t.ID] = true
+				}
+			}
+			resp.Proxies = append(resp.Proxies, spec)
+			continue
+		}
 		spec.Iface = p.Iface
 		if ip, err := ProxyIP(p, pm[p.PoolID]); err == nil {
 			spec.IP = ip.String()

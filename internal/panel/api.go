@@ -412,6 +412,7 @@ func (s *Server) handleDeletePool(w http.ResponseWriter, r *http.Request) {
 // ---- proxies ----
 
 type proxyView struct {
+	Exit *store.VPNExit `json:"exit,omitempty"`
 	*store.Proxy
 	IP       string `json:"ip"`
 	NodeName string `json:"node_name"`
@@ -459,6 +460,13 @@ func (s *Server) proxyViews(f store.ProxyFilter) ([]proxyView, error) {
 	s.stateMu.RLock()
 	defer s.stateMu.RUnlock()
 	now := time.Now().Unix()
+	exits := map[int64]*store.VPNExit{}
+	subs, _ := s.Store.VPNs(0)
+	for _, v := range subs {
+		for _, x := range v.Exits {
+			exits[x.ID] = &x
+		}
+	}
 	out := make([]proxyView, 0, len(ps))
 	for _, p := range ps {
 		v := proxyView{Proxy: p, Host: hosts[p.NodeID], Lang: langFor(p.CheckCountry)}
@@ -486,7 +494,9 @@ func (s *Server) proxyViews(f store.ProxyFilter) ([]proxyView, error) {
 		if pl := pm[p.PoolID]; pl != nil {
 			v.PoolName = pl.Name
 		}
-		if ip, err := ProxyIP(p, pm[p.PoolID]); err == nil {
+		if p.TunnelID != 0 {
+			v.Exit = exits[p.TunnelID]
+		} else if ip, err := ProxyIP(p, pm[p.PoolID]); err == nil {
 			v.IP = ip.String()
 			v.Subnet64 = v6.Slash64(ip).String()
 		}
@@ -501,6 +511,8 @@ func (s *Server) proxyViews(f store.ProxyFilter) ([]proxyView, error) {
 			v.Status = "paused"
 		case p.ExpiresAt > 0 && p.ExpiresAt < now:
 			v.Status = "expired"
+		case p.TunnelID != 0 && (v.Exit == nil || !v.Exit.Enabled || len(reqs[p.NodeID].VPNKey) != 32):
+			v.Status, v.Code, v.Error = "error", "tunnel_down", "tunnel_down"
 		case !online || live == nil:
 			v.Status = "offline"
 		default:
@@ -548,25 +560,26 @@ func randString(n int) string {
 }
 
 type bulkReq struct {
-	NodeID       int64  `json:"node_id"`
-	PoolID       int64  `json:"pool_id"`
-	Count        int    `json:"count"`
-	StartPort    int    `json:"start_port"`
-	Protocol     string `json:"protocol"`
-	Auth         string `json:"auth"` // none | random | fixed
-	User         string `json:"user"`
-	Pass         string `json:"pass"`
-	Spread       bool   `json:"spread"` // each proxy in its own /64 (pools larger than /64)
-	IPv4Fallback bool   `json:"ipv4_fallback"`
-	Tag          string `json:"tag"`
-	Note         string `json:"note"`
-	ExpiresDays  int    `json:"expires_days"`
-	LabelPrefix  string `json:"label_prefix"` // "FB" -> "FB 01", "FB 02"…
-	Scope        string `json:"scope"`        // local | lan | any
-	MaxConns     int    `json:"max_conns"`
-	RateKBps     int    `json:"rate_kbps"`
-	RelayNodeID  int64  `json:"relay_node_id"`
-	Iface        string `json:"iface"` // network card ("" = node default)
+	ExitIDs      []int64 `json:"exit_ids"`
+	NodeID       int64   `json:"node_id"`
+	PoolID       int64   `json:"pool_id"`
+	Count        int     `json:"count"`
+	StartPort    int     `json:"start_port"`
+	Protocol     string  `json:"protocol"`
+	Auth         string  `json:"auth"` // none | random | fixed
+	User         string  `json:"user"`
+	Pass         string  `json:"pass"`
+	Spread       bool    `json:"spread"` // each proxy in its own /64 (pools larger than /64)
+	IPv4Fallback bool    `json:"ipv4_fallback"`
+	Tag          string  `json:"tag"`
+	Note         string  `json:"note"`
+	ExpiresDays  int     `json:"expires_days"`
+	LabelPrefix  string  `json:"label_prefix"` // "FB" -> "FB 01", "FB 02"…
+	Scope        string  `json:"scope"`        // local | lan | any
+	MaxConns     int     `json:"max_conns"`
+	RateKBps     int     `json:"rate_kbps"`
+	RelayNodeID  int64   `json:"relay_node_id"`
+	Iface        string  `json:"iface"` // network card ("" = node default)
 }
 
 // checkIface validates a per-proxy network card: it must be connected on
@@ -620,6 +633,56 @@ func (s *Server) handleBulkCreate(w http.ResponseWriter, r *http.Request) {
 	if err := readJSON(r, &b); err != nil {
 		fail(w, 400, err.Error())
 		return
+	}
+	if r.PathValue("id") != "" {
+		var node int64
+		if s.Store.DB.QueryRow(`SELECT node_id FROM vpn_subs WHERE id=?`, pathID(r)).Scan(&node) != nil {
+			fail(w, 404, "VPN not found")
+			return
+		}
+		b.NodeID = node
+		subs, err := s.Store.VPNs(node)
+		if err != nil {
+			logErr(w, err)
+			return
+		}
+		b.ExitIDs = nil
+		for _, sub := range subs {
+			if sub.ID == pathID(r) {
+				for _, x := range sub.Exits {
+					if x.Enabled {
+						b.ExitIDs = append(b.ExitIDs, x.ID)
+					}
+				}
+			}
+		}
+		if len(b.ExitIDs) == 0 {
+			fail(w, 400, "no enabled exits")
+			return
+		}
+	}
+	if b.ExitIDs != nil {
+		seen := map[int64]bool{}
+		for _, id := range b.ExitIDs {
+			if _, err := s.Store.Tunnel(b.NodeID, id); err != nil || seen[id] {
+				fail(w, 400, "invalid VPN exit")
+				return
+			}
+			seen[id] = true
+		}
+		b.Count = len(b.ExitIDs)
+		b.Spread = false
+		b.Iface = ""
+		b.IPv4Fallback = false
+		if b.Auth == "" {
+			b.Auth = "random"
+		}
+		if b.PoolID == 0 {
+			pools, _ := s.Store.ListPools(b.NodeID)
+			if len(pools) > 0 {
+				b.PoolID = pools[0].ID
+			}
+		}
 	}
 	if b.Count < 1 || b.Count > 5000 {
 		fail(w, 400, "count must be 1..5000")
@@ -740,6 +803,9 @@ func (s *Server) handleBulkCreate(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if len(b.ExitIDs) > 0 {
+			p.TunnelID = b.ExitIDs[i]
+		}
 		if lp := strings.TrimSpace(b.LabelPrefix); lp != "" {
 			p.Label = fmt.Sprintf("%s %0*d", lp, len(strconv.Itoa(b.Count)), i+1)
 		}
@@ -772,6 +838,7 @@ func (s *Server) handleUpdateProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b struct {
+		TunnelID     *int64  `json:"tunnel_id"`
 		Port         *int    `json:"port"`
 		Protocol     *string `json:"protocol"`
 		AuthUser     *string `json:"auth_user"`
@@ -793,6 +860,15 @@ func (s *Server) handleUpdateProxy(w http.ResponseWriter, r *http.Request) {
 	if err := readJSON(r, &b); err != nil {
 		fail(w, 400, err.Error())
 		return
+	}
+	if b.TunnelID != nil && *b.TunnelID != p.TunnelID {
+		if *b.TunnelID != 0 {
+			if _, err := s.Store.Tunnel(p.NodeID, *b.TunnelID); err != nil {
+				fail(w, 400, "invalid VPN exit")
+				return
+			}
+		}
+		p.TunnelID = *b.TunnelID
 	}
 	if b.Port != nil && *b.Port != p.Port {
 		if s.reservedPort(*b.Port) {

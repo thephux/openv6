@@ -7,7 +7,7 @@ import (
 )
 
 // Tables included in a backup, in insert order (foreign keys).
-var backupTables = []string{"settings", "users", "nodes", "pools", "proxies", "api_tokens"}
+var backupTables = []string{"settings", "users", "nodes", "pools", "vpn_subs", "vpn_exits", "proxies", "api_tokens"}
 
 type Backup struct {
 	Format     int                         `json:"format"`
@@ -119,6 +119,9 @@ func (s *Store) Restore(b *Backup) error {
 			args := make([]any, len(cols))
 			for i, c := range cols {
 				args[i] = row[c]
+				if strings.HasSuffix(c, "_encrypted") {
+					args[i] = s.enc(fmt.Sprint(row[c]))
+				}
 				if f, ok := args[i].(float64); ok && f == float64(int64(f)) {
 					args[i] = int64(f) // JSON numbers come back as float64
 				}

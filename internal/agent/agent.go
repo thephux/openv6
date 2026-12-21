@@ -48,6 +48,7 @@ type Config struct {
 }
 
 type Agent struct {
+	vpn      vpnState
 	cfg      Config
 	client   *http.Client
 	net      *netcfg.Manager
@@ -103,7 +104,7 @@ func New(cfg Config) *Agent {
 		n.DryRun = true
 		n.Run = func(args ...string) error { log.Printf("[dry-run] ip %s", strings.Join(args, " ")); return nil }
 	}
-	return &Agent{
+	return &Agent{vpn: loadVPN(cfg.DataDir),
 		cfg:       cfg,
 		client:    &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{InsecureSkipVerify: cfg.InsecureTLS}}},
 		net:       n,
@@ -123,6 +124,7 @@ func New(cfg Config) *Agent {
 
 // Run polls the panel until ctx is cancelled.
 func (a *Agent) Run(ctx context.Context) {
+	defer a.vpn.apply(nil)
 	log.Printf("agent %s: panel %s", proto.Version, a.cfg.PanelURL)
 	if !a.cfg.DryRun {
 		a.tuneFailed = netcfg.TuneKernel()
@@ -209,7 +211,7 @@ func (a *Agent) sync(ctx context.Context) (*proto.SyncResponse, error) {
 	}
 	a.mu.Unlock()
 
-	req := proto.SyncRequest{
+	req := proto.SyncRequest{VPNKey: a.vpn.public, TunnelStats: a.vpn.stats(),
 		AgentVersion: proto.Version, Hostname: host, OS: runtime.GOOS + "/" + runtime.GOARCH, Arch: runtime.GOARCH,
 		Net: st, Stats: stats, Applied: applied, Results: results, Errors: errs, Checks: checks, Logs: logs,
 		StartedAt: a.startedAt.Unix(),
@@ -306,8 +308,15 @@ func (a *Agent) apply(r *proto.SyncResponse) {
 	if r.SecureDNS {
 		doh = a.doh
 	}
+	a.vpn.apply(r.Tunnels)
 	for _, s := range r.Proxies {
 		specs[s.ID] = s
+		if s.TunnelID != 0 {
+			c := proxy.Config{ID: s.ID, Port: s.Port, Protocol: s.Protocol, User: s.User, Pass: s.Pass, Scope: s.Scope, MaxConns: s.MaxConns, RateKBps: s.RateKBps, Block: block}
+			a.vpn.attach(&c, s.TunnelID)
+			cfgs = append(cfgs, c)
+			continue
+		}
 		ip, err := netip.ParseAddr(s.IP)
 		if err != nil {
 			applied[s.ID] = proto.Applied{IP: s.IP, Error: "no IPv6 prefix available yet", Code: "no_prefix"}
@@ -434,7 +443,15 @@ func (a *Agent) apply(r *proto.SyncResponse) {
 		if err := listenErrs[c.ID]; err != nil {
 			applied[c.ID] = proto.Applied{IP: c.OutIP.String(), Error: "listen: " + err.Error(), Code: proxy.Classify(err)}
 		} else {
-			applied[c.ID] = proto.Applied{IP: c.OutIP.String(), OK: true}
+			if c.TunnelID != 0 {
+				if c.Lookup == nil {
+					applied[c.ID] = proto.Applied{Error: "tunnel_down", Code: "tunnel_down"}
+				} else {
+					applied[c.ID] = proto.Applied{OK: true}
+				}
+			} else {
+				applied[c.ID] = proto.Applied{IP: c.OutIP.String(), OK: true}
+			}
 		}
 	}
 	var errStrs []string
@@ -539,9 +556,17 @@ func (a *Agent) runCommand(c proto.Command) {
 		a.testSem <- struct{}{}
 		a.mu.Lock()
 		spec, ok := a.specs[c.ProxyID]
+		vpnCfg := a.pcfgs[c.ProxyID]
 		a.mu.Unlock()
 		if !ok {
 			res.Output = "proxy not running on this node"
+		} else if spec.TunnelID != 0 {
+			info, err := checkEcho(&http.Transport{DialContext: vpnCfg.DialTunnel, DisableKeepAlives: true}, 12*time.Second, "https://ipinfo.io/json", nil)
+			if err != nil {
+				res.Output, res.Code = err.Error(), proxy.Classify(err)
+			} else {
+				res.OK, res.IP, res.Output, res.Latency, res.Country, res.Org = true, info.IP, info.IP, info.Latency, info.Country, info.Org
+			}
 		} else if ip, err := netip.ParseAddr(spec.IP); err != nil {
 			res.Output = "proxy has no IPv6 address yet"
 		} else {
@@ -679,12 +704,15 @@ func CheckIP(src netip.Addr, bindIf int, timeout time.Duration) (IPInfo, error) 
 			return d.DialContext(ctx, "tcp6", addr)
 		},
 	}
+	return checkEcho(tr, timeout, "https://v6.ipinfo.io/json", []string{"https://api6.ipify.org", "https://ipv6.icanhazip.com"})
+}
+func checkEcho(tr *http.Transport, timeout time.Duration, endpoint string, fallback []string) (IPInfo, error) {
 	defer tr.CloseIdleConnections()
 	cl := &http.Client{Transport: tr, Timeout: timeout}
 	var lastErr error
 	// ipinfo gives country + ASN; ipify is a plain fallback
 	start := time.Now()
-	if res, err := cl.Get("https://v6.ipinfo.io/json"); err == nil {
+	if res, err := cl.Get(endpoint); err == nil {
 		var j struct{ IP, Country, Org, Timezone, City, Loc string }
 		derr := json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&j)
 		res.Body.Close()
@@ -696,7 +724,7 @@ func CheckIP(src netip.Addr, bindIf int, timeout time.Duration) (IPInfo, error) 
 	} else {
 		lastErr = err
 	}
-	for _, u := range []string{"https://api6.ipify.org", "https://ipv6.icanhazip.com"} {
+	for _, u := range fallback {
 		start = time.Now()
 		res, err := cl.Get(u)
 		if err != nil {

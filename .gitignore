@@ -5,3 +5,6 @@ devdata/
 openv6.png
 packaging/windows/*.exe
 packaging/windows/*.ico
+
+vpn.key
+master.key

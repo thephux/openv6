@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"openv6/internal/proto"
+	"strconv"
 	"strings"
 	"time"
 
@@ -103,4 +105,24 @@ func (c *Client) DialContext(ctx context.Context, network, address string) (net.
 		return nil, err
 	}
 	return tcp, nil
+}
+
+func (c *Client) Stats() proto.TunnelStats {
+	var stats proto.TunnelStats
+	data, err := c.dev.IpcGet()
+	if err != nil {
+		return stats
+	}
+	for line := range strings.SplitSeq(data, "\n") {
+		key, value, _ := strings.Cut(line, "=")
+		switch key {
+		case "last_handshake_time_sec":
+			stats.Handshake, _ = strconv.ParseInt(value, 10, 64)
+		case "rx_bytes":
+			stats.Rx, _ = strconv.ParseInt(value, 10, 64)
+		case "tx_bytes":
+			stats.Tx, _ = strconv.ParseInt(value, 10, 64)
+		}
+	}
+	return stats
 }

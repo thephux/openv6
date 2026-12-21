@@ -126,6 +126,9 @@ func TestLocalProxyOverWireGuard(t *testing.T) {
 			t.Fatalf("%s: %s, %v", scheme, body, err)
 		}
 	}
+	if stats := client.Stats(); stats.Handshake == 0 || stats.Rx == 0 || stats.Tx == 0 {
+		t.Fatal("missing WireGuard stats")
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	if _, err := client.Lookup(ctx, "localhost"); err == nil {
